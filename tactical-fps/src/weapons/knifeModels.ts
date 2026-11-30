@@ -30,3 +30,18 @@ export const KNIFE_MODEL_VIEWS: Readonly<Record<string, WeaponViewSpec>> = {
 export function knifeViewSpec(assetId: string | undefined): WeaponViewSpec | undefined {
   return assetId ? KNIFE_MODEL_VIEWS[assetId] : undefined;
 }
+
+// Phase 35: the HUD names the weapon after what is equipped. A knife model is its own knife (the karambit and
+// the butterfly read as themselves, not as the M9); any other skin is the base weapon with its finish.
+const KNIFE_MODEL_NAMES: Readonly<Record<string, string>> = {
+  'model:karambit': 'KARAMBIT',
+  'model:butterfly': 'BUTTERFLY KNIFE',
+};
+
+/** HUD name of a weapon wearing a skin: a knife model's own name, else `BASE | Finish` (no skin: the base). */
+export function skinnedWeaponName(baseName: string, assetId: string | undefined, skinName?: string): string {
+  if (!assetId) return baseName;
+  const model = KNIFE_MODEL_NAMES[assetId];
+  if (model) return model;
+  return skinName ? `${baseName} | ${skinName}` : baseName;
+}
