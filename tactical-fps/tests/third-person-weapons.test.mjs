@@ -102,6 +102,12 @@ test('2. knife items in the GRID store: 카람빗 1,500 CR and 버터플라이 1
   assert.deepEqual(M.validateCatalog(M.SKIN_CATALOG), []);
   assert.equal(M.knifeViewSpec('model:karambit').url, '/weapons/karambit.glb');
   assert.equal(M.knifeViewSpec('finish:karambit.satin'), undefined);
+  // Phase 35: the HUD names a knife model after itself; another skin is the base weapon with its finish.
+  assert.equal(M.skinnedWeaponName('M9 BAYONET', 'model:karambit', '카람빗'), 'KARAMBIT');
+  assert.equal(M.skinnedWeaponName('M9 BAYONET', 'model:butterfly', '버터플라이 나이프'), 'BUTTERFLY KNIFE');
+  assert.equal(M.skinnedWeaponName('M9 BAYONET', 'finish:karambit.satin', '새틴 스틸'), 'M9 BAYONET | 새틴 스틸');
+  assert.equal(M.skinnedWeaponName('M9 BAYONET', 'finish:karambit.satin'), 'M9 BAYONET', 'no finish name: the base');
+  assert.equal(M.skinnedWeaponName('AR-01', undefined, '아무거나'), 'AR-01', 'no skin: the base');
   // In a room: a knife item claimed for the knife passes; for a gun it does not.
   assert.deepEqual(M.catalogClaimVerifier.verify({ karambit: 'karambit.butterfly', ar01: 'karambit.claw' }), { karambit: 'karambit.butterfly' });
   // What a character shows from a snapshot: only a skin of the weapon in hand.
@@ -378,6 +384,10 @@ test('2 / 7. a bought knife item in the hands: first person shows the 카람빗 
     // Phase 34: the delivered karambit's material names.
     assert.ok(claw.mats.includes('RingSteel') && claw.mats.includes('SteelEdge'), claw.mats.join());
     assert.equal(claw.style, 'karambit');
+    // Phase 35: the HUD names the knife in hand after the item; the slot strip too.
+    await page.waitForFunction(() => document.querySelector('.weapon-name')?.textContent === 'KARAMBIT');
+    const strip = await page.textContent('.loadout');
+    assert.ok(strip.includes('KARAMBIT') && !strip.includes('M9 BAYONET'), strip);
 
     assert.equal(await holdKnife('karambit.butterfly'), true);
     // Phase 34: the delivered butterfly has its handles in one piece (no hinges to swing); its root node names it,
@@ -387,10 +397,12 @@ test('2 / 7. a bought knife item in the hands: first person shows the 카람빗 
     assert.ok(fly.mats.includes('Camo') && fly.mats.includes('BladeEdge'), fly.mats.join());
     assert.equal(fly.style, 'butterfly');
     assert.equal((await firstPerson()).url, '/weapons/butterfly.glb');
+    await page.waitForFunction(() => document.querySelector('.weapon-name')?.textContent === 'BUTTERFLY KNIFE');
 
     // Unequipped: the free M9 again.
     assert.equal(await holdKnife(null), true);
     assert.equal((await firstPerson()).url, '/weapons/m9_bayonet.glb');
+    await page.waitForFunction(() => document.querySelector('.weapon-name')?.textContent === 'M9 BAYONET');
     // The knife's damage is the knife's: an item is a look.
     const dmg = await page.evaluate(async () => {
       const { WEAPONS } = await import('/src/weapons/weapons.ts');

@@ -150,7 +150,7 @@ const VOLUME_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 1, label: '100%' },
 ];
 import { loadRenderScale, RENDER_SCALE_OPTIONS, saveRenderScale, saveSettings, type Settings } from './Settings';
-import { KNIFE_MODEL_VIEWS, knifeViewSpec } from '../weapons/knifeModels';
+import { KNIFE_MODEL_VIEWS, knifeViewSpec, skinnedWeaponName } from '../weapons/knifeModels';
 import { thirdPersonViews } from '../weapons/view/ThirdPersonWeapons';
 import { AIM_ASSIST, assistLook, recoilScaleFor, wrapAngle, type AimCandidate } from '../input/AimAssist';
 import { GyroAim, type GyroStatus } from '../input/GyroAim';
@@ -2101,6 +2101,14 @@ export class Game implements HostGame, ClientGame {
     return asset === 'default' ? undefined : asset;
   }
 
+  /** HUD name of a weapon after its equipped skin (Phase 35); `finish` false leaves the finish out (slot strip). */
+  private weaponName(def: WeaponDefinition, finish = true): string {
+    if (!this.account) return def.displayName;
+    const skin = LoadoutService.equipped(this.account, def.category === 'melee' ? 'knife' : 'weapon', def.id);
+    const asset = skin?.assetId === 'default' ? undefined : skin?.assetId;
+    return skinnedWeaponName(def.displayName, asset, finish ? skin?.name : undefined);
+  }
+
   /** The account changed (loaded, bought, equipped, rewarded): menus and the player's looks follow. */
   private setAccount(a: AccountState): void {
     this.account = a;
@@ -2110,6 +2118,9 @@ export class Game implements HostGame, ClientGame {
     this.body.applyLook(bodyAppearance(asset('character')));
     // Re-dress the weapon in hand only when its skin changed (no new view otherwise).
     if (this.shownDef && this.weaponSkinAsset(this.shownDef) !== this.shownSkin) this.showWeaponModel(this.shownDef);
+    // The HUD names follow the equipped skins.
+    this.updateWeaponHud();
+    this.updateLoadoutHud();
     // In a room: the host hears the new loadout (a host shows its own from the next snapshot on).
     this.netClient?.sendLooks();
   }
@@ -2530,7 +2541,7 @@ export class Game implements HostGame, ClientGame {
       return;
     }
     this.hud.setWeapon(
-      w.def.displayName,
+      this.weaponName(w.def),
       w.usesAmmo ? w.magazine : null,
       w.def.magazineSize,
       w.reserve,
@@ -3027,7 +3038,7 @@ export class Game implements HostGame, ClientGame {
   private updateLoadoutHud(slot = this.weapons?.slot ?? 0): void {
     if (!this.weapons) return;
     this.hud.setLoadout(
-      this.weapons.loadout.map((w) => w.def.displayName),
+      this.weapons.loadout.map((w) => this.weaponName(w.def, false)),
       slot,
       this.playerSlotKeys?.map((k) => k + 1),
     );

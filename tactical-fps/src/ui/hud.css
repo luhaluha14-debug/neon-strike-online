@@ -422,6 +422,12 @@ body {
   letter-spacing: 0.14em;
   color: var(--hud-dim);
   margin-bottom: 4px;
+  /* Phase 35: skinned names ("M9 BAYONET | ...") stay on one line. */
+  max-width: 280px;
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ammo {
   line-height: 1;
