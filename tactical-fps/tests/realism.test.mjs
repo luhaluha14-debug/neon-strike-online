@@ -188,7 +188,9 @@ test('3. 요원 모델: the file’s upper body on walking legs up close, the wh
         if (!o.isMesh) return;
         for (let q = o; q; q = q.parent) if (!q.visible) return;
         o.geometry.computeBoundingBox();
-        const b = o.geometry.boundingBox.clone().applyMatrix4(o.matrixWorld);
+        // Phase 36: the legs are skinned meshes (vertices on their bones): Box3.setFromObject gives the bounds as
+        // drawn — for a plain mesh the same as its geometry's box in world space, as measured before.
+        const b = new o.geometry.boundingBox.constructor().setFromObject(o);
         top = Math.max(top, b.max.y);
         bottom = Math.min(bottom, b.min.y);
       });

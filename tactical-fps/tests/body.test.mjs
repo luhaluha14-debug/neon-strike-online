@@ -35,7 +35,10 @@ before(async () => {
       g.body.object.traverse((o) => {
         if (!o.isMesh) return;
         const pos = o.geometry.getAttribute('position');
-        for (let i = 0; i < pos.count; i++) m = Math.min(m, v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld).distanceTo(g.camera.position));
+        // Phase 36: the legs are one skinned mesh per material; getVertexPosition gives a vertex where it is drawn
+        // (on its bone), as fromBufferAttribute did for a part hung under its bone (bone matrices as posed now).
+        o.skeleton?.update();
+        for (let i = 0; i < pos.count; i++) m = Math.min(m, o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld).distanceTo(g.camera.position));
       });
       return m;
     };

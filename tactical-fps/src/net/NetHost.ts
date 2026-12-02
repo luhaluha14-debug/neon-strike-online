@@ -14,7 +14,7 @@ import type { WeaponDefinition } from '../weapons/WeaponDefinition';
 import { DEFAULT_LOADOUT, WEAPONS } from '../weapons/weapons';
 import { r2, r3, v3, validV3, isToHost, type EntityState, type TeamWaitMsg, type ToClient, type ToHost, type V3 } from './GameMessages';
 import { LagCompensation } from './LagCompensation';
-import { bombState, matchState, teamMatchState } from './Mirror';
+import { bombState, matchState, slimMatchState, teamMatchState } from './Mirror';
 import type { NetSession } from './NetSession';
 import { catalogClaimVerifier, type SkinClaims, type SkinClaimVerifier } from '../skins/SkinClaims';
 
@@ -29,6 +29,8 @@ import { catalogClaimVerifier, type SkinClaims, type SkinClaimVerifier } from '.
 /** Snapshots and match state per second. */
 const SNAP_RATE = 20;
 const MATCH_RATE = 4;
+/** Phase 36: seconds between match updates that carry every part (the others leave unchanged parts out). */
+const MATCH_FULL_EVERY = 5;
 /**
  * Horizontal speed a member's character may move at (m/s): the fastest
  * bunny hop / air strafe (PLAYER_CONFIG.maxAirSpeed) with slack for timing;
@@ -171,6 +173,10 @@ export class NetHost {
   private snapTimer = 0;
   private matchTimer = 0;
   private lastMatchKey = '';
+  /** Phase 36: the slow-changing match parts as last sent to everyone (JSON), and when everything is next sent. */
+  private readonly matchParts = new Map<string, string>();
+  private matchFullTimer = 0;
+  private matchSentAt = 0;
   private stopped = false;
   private readonly epoch = performance.now();
 
@@ -471,8 +477,18 @@ export class NetHost {
   private sendMatch(to?: string): void {
     const m = this.game.match;
     const tm = this.game.teamMatch;
-    const ms = tm ? teamMatchState(tm, (id) => this.wire(id), this.nameOf) : m ? matchState(m, (id) => this.wire(id), this.nameOf) : null;
-    if (!ms) return;
+    const state = tm ? teamMatchState(tm, (id) => this.wire(id), this.nameOf) : m ? matchState(m, (id) => this.wire(id), this.nameOf) : null;
+    if (!state) return;
+    // Phase 36: to everyone, the parts unchanged since the last update are left out (everything every
+    // MATCH_FULL_EVERY s regardless); one member (joining, back in) gets everything.
+    let ms = state;
+    if (!to) {
+      this.matchFullTimer -= this.now() - this.matchSentAt;
+      this.matchSentAt = this.now();
+      const full = this.matchFullTimer <= 0;
+      if (full) this.matchFullTimer = MATCH_FULL_EVERY;
+      ms = slimMatchState(state, this.matchParts, full);
+    }
     const bomb = this.game.bomb ? bombState(this.game.bomb, (id) => this.wire(id)) : null;
     this.send({ k: 'match', t: r3(this.now()), m: ms, bomb, who: tm ? this.teams() : undefined, tw: tm ? this.game.teamWaitState : undefined }, to);
   }

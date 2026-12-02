@@ -87,6 +87,61 @@ test('deathmatch: scores, feed, clock and the end reach the member; a changed li
   assert.notEqual(other, mine);
 });
 
+test('Phase 36: regular match updates leave out the parts that did not change; the member keeps them; a kill or a round end sends them again', () => {
+  const host = new M.TeamMatch(M.DEFAULT_TEAM_MATCH, teamRoster());
+  host.update(host.config.prepTime + 0.01, { blue: 5, red: 5 });
+  host.recordKill('bot-6', 'bot-2', 'ar01', true);
+  // A finished round, so there is a round history and round records to carry.
+  host.update(999, { blue: 0, red: 5 });
+  host.update(host.config.resultTime + 0.01, { blue: 5, red: 5 });
+  host.update(host.config.prepTime + 0.01, { blue: 5, red: 5 });
+  const wire = (s) => JSON.parse(JSON.stringify(s));
+  const last = new Map();
+  const first = M.slimMatchState(M.teamMatchState(host, toWire, hostName), last, true);
+  for (const k of ['config', 'feed', 'history', 'rounds', 'economy']) assert.ok(k in first, `the first update carries ${k}`);
+  const mine = M.applyTeamMatch(null, wire(first), toMember);
+  assert.equal(mine.history.length, 1);
+  assert.equal(mine.roundStats.length, 1);
+  assert.equal(mine.feed.length, 1);
+
+  // Nothing but the clocks changed: only the small part goes out.
+  host.update(1.5, { blue: 5, red: 5 });
+  const full = M.teamMatchState(host, toWire, hostName);
+  const slim = M.slimMatchState(full, last, false);
+  for (const k of ['config', 'feed', 'history', 'rounds', 'economy']) assert.equal(k in slim, false, `${k} left out while unchanged`);
+  assert.ok(JSON.stringify(slim).length * 3 < JSON.stringify(full).length, `much smaller (${JSON.stringify(slim).length} vs ${JSON.stringify(full).length} bytes)`);
+  const again = M.applyTeamMatch(mine, wire(slim), toMember);
+  assert.equal(again, mine, 'the same match object');
+  assert.equal(mine.roundTimeLeft, host.roundTimeLeft, 'the clock follows');
+  assert.deepEqual([mine.history.length, mine.roundStats.length, mine.feed.length, mine.config.objective], [1, 1, 1, host.config.objective], 'what was left out is kept');
+  assert.equal(mine.economy.money('local'), host.economy.money('bot-6'));
+
+  // A kill: the feed (and the money) go out again, the round history does not.
+  host.recordKill('local', 'bot-7', 'ar01', false);
+  const kill = M.slimMatchState(M.teamMatchState(host, toWire, hostName), last, false);
+  assert.ok('feed' in kill && 'economy' in kill && !('history' in kill) && !('rounds' in kill));
+  M.applyTeamMatch(mine, wire(kill), toMember);
+  assert.deepEqual(mine.feed.map((k) => [k.killer, k.victim]), [['local', 'bot-2'], ['p1', 'bot-7']]);
+  assert.equal(mine.economy.money('p1'), host.economy.money('local'));
+
+  // Every so often (or to one member joining) everything is sent; an update without the full state first shows nothing.
+  assert.ok('history' in M.slimMatchState(M.teamMatchState(host, toWire, hostName), last, true));
+  assert.equal(M.applyTeamMatch(null, wire(slim), toMember), null, 'no match from a partial update alone');
+
+  // Deathmatch: its config and feed the same way.
+  const players = [{ id: 'local', name: 'YOU', isPlayer: true }, ...[1, 2].map((i) => ({ id: `bot-${i}`, name: `BOT ${i}`, isPlayer: false }))];
+  const dm = new M.Match({ bots: 2, timeLimit: 600, killTarget: 5 }, players);
+  dm.recordKill('bot-2', 'local', 'ar01', false);
+  const dmLast = new Map();
+  const dmMine = M.applyMatch(null, wire(M.slimMatchState(M.matchState(dm, toWire, hostName), dmLast, true)), (id) => id);
+  dm.update(3);
+  const dmSlim = M.slimMatchState(M.matchState(dm, toWire, hostName), dmLast, false);
+  assert.ok(!('feed' in dmSlim) && !('config' in dmSlim));
+  M.applyMatch(dmMine, wire(dmSlim), (id) => id);
+  assert.equal(dmMine.feed.length, 1, 'the feed is kept');
+  assert.equal(dmMine.timeLeft, dm.timeLeft);
+});
+
 test('bomb: carrier, plant progress and timer follow the host; ids renamed', () => {
   const sites = [{ name: 'A', box: new M.THREE.Box3(new M.THREE.Vector3(0, 0, 0), new M.THREE.Vector3(4, 1, 4)) }];
   const host = new M.BombObjective(sites);

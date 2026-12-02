@@ -85,6 +85,9 @@ export class FirstPersonBody {
   private readonly legs: Leg[];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
+  /** Phase 36: the merged body meshes (one per material, skinned to the bones) and their skeleton. */
+  private readonly parts: BodyMesh[] = [];
+  private skeleton: THREE.Skeleton | null = null;
   /** Uniform parts a character skin recolours. */
   private readonly outfit: Record<'pants' | 'jacket' | 'gear' | 'boot', THREE.MeshStandardMaterial>;
   private bodyYaw = 0;
@@ -143,8 +146,8 @@ export class FirstPersonBody {
       return { side, thigh, shin, boot: bootG, hip: new THREE.Vector3(), foot: new THREE.Vector3() };
     });
     this.object.add(this.pelvis);
-    // One draw call per bone and material.
-    for (const bone of [this.pelvis, ...this.legs.flatMap((l) => [l.thigh, l.shin, l.boot])]) this.mergeParts(bone);
+    // Phase 36: one draw call per material for the whole lower body (was one per bone and material: 16 → 6).
+    this.mergeSkinned([this.pelvis, ...this.legs.flatMap((l) => [l.thigh, l.shin, l.boot])]);
 
     this.object.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -241,6 +244,7 @@ export class FirstPersonBody {
       leg.foot.z -= this.air * 0.08;
       this.solveLeg(leg);
     }
+    this.forgetBounds();
   }
 
   /** Body yaw now (lags the view; twisted toward a sideways movement). */
@@ -250,8 +254,7 @@ export class FirstPersonBody {
 
   /** Phase 31: shows / hides this body's own parts (legs and waist) — not what a full-body model hung on the pelvis. */
   setOwnPartsVisible(visible: boolean): void {
-    for (const leg of this.legs) leg.thigh.visible = leg.shin.visible = leg.boot.visible = visible;
-    for (const c of this.pelvis.children) if ((c as THREE.Mesh).isMesh) c.visible = visible;
+    for (const m of this.parts) m.visible = visible;
   }
 
   /** Character skin (cosmetic: colours of this body's own materials; null = factory look). */
@@ -276,6 +279,7 @@ export class FirstPersonBody {
   dispose(): void {
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
+    this.skeleton?.dispose();
   }
 
   /** Two-bone IK: knee bends toward the body's front. */
@@ -302,27 +306,63 @@ export class FirstPersonBody {
     leg.boot.rotation.set(-0.25 * Math.max(0, foot.y - ANKLE) * 4, 0, 0);
   }
 
-  /** Bakes a bone's part meshes into one mesh per material (fewer draw calls when looking down). */
-  private mergeParts(bone: THREE.Object3D): void {
+  /**
+   * Phase 36: bakes the part meshes of all `bones` into one mesh per material, each vertex bound rigidly (weight
+   * 1) to the bone it hung on. The bones stay the same objects and keep moving as before (IK, gait, crouch); the
+   * GPU places each vertex with its bone's world matrix, which is exactly what drawing the part under that bone
+   * did, so the body looks and moves the same in fewer draw calls.
+   */
+  private mergeSkinned(bones: THREE.Object3D[]): void {
     const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
-    for (const child of [...bone.children]) {
-      const mesh = child as THREE.Mesh;
-      if (!mesh.isMesh) continue;
-      mesh.updateMatrix();
-      const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-      g.applyMatrix4(mesh.matrix);
-      const list = byMaterial.get(mesh.material as THREE.Material) ?? [];
-      list.push(g);
-      byMaterial.set(mesh.material as THREE.Material, list);
-      bone.remove(mesh);
-    }
+    bones.forEach((bone, b) => {
+      for (const child of [...bone.children]) {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh) continue;
+        mesh.updateMatrix();
+        // In the bone's own space (as it was drawn under the bone).
+        const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        g.applyMatrix4(mesh.matrix);
+        const n = g.getAttribute('position').count;
+        const index = new Uint16Array(n * 4);
+        const weight = new Float32Array(n * 4);
+        for (let v = 0; v < n; v++) {
+          index[v * 4] = b;
+          weight[v * 4] = 1;
+        }
+        g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(index, 4));
+        g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weight, 4));
+        const list = byMaterial.get(mesh.material as THREE.Material) ?? [];
+        list.push(g);
+        byMaterial.set(mesh.material as THREE.Material, list);
+        bone.remove(mesh);
+      }
+    });
+    // The bones are plain groups; a skeleton only reads their world matrices. Bind pose = identity: the vertices
+    // are already in bone space.
+    const skeleton = new THREE.Skeleton(bones as THREE.Bone[], bones.map(() => new THREE.Matrix4()));
+    this.skeleton = skeleton;
     for (const [material, list] of byMaterial) {
       const merged = list.length === 1 ? list[0] : mergeGeometries(list, false);
       if (list.length > 1) list.forEach((g) => g.dispose());
       if (!merged) continue;
       this.geometries.push(merged);
-      bone.add(new THREE.Mesh(merged, material));
+      const mesh = new BodyMesh(merged, material);
+      mesh.name = 'BodyPart';
+      mesh.bind(skeleton, new THREE.Matrix4());
+      // Culling: a fixed sphere round the body at any pose (standing, crouched, mid-stride, jumping), in the root's
+      // space, instead of one worked out from the vertices in a single pose.
+      mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.6, 0), 1.4);
+      this.parts.push(mesh);
+      this.object.add(mesh);
     }
+  }
+
+  /**
+   * Bounds of a part as posed now are worked out on request (Box3.setFromObject): forget the last ones after each
+   * update so they are never those of an older pose. Nothing is computed unless asked for.
+   */
+  private forgetBounds(): void {
+    for (const m of this.parts) (m as { boundingBox: THREE.Box3 | null }).boundingBox = null;
   }
 
   private mat(color: number, roughness: number, map: THREE.Texture | null = null, normalMap: THREE.Texture | null = null): THREE.MeshStandardMaterial {
@@ -347,6 +387,17 @@ export class FirstPersonBody {
     mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
     parent.add(mesh);
     return mesh;
+  }
+}
+
+/**
+ * Phase 36: a merged body mesh. Bounds asked for outside a render (Box3.setFromObject, checks) are those of the
+ * pose now: the bone matrices are brought up to date first (the renderer only does that while drawing).
+ */
+class BodyMesh extends THREE.SkinnedMesh {
+  override computeBoundingBox(): void {
+    this.skeleton.update();
+    super.computeBoundingBox();
   }
 }
 

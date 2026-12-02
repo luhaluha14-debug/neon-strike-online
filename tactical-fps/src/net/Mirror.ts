@@ -11,16 +11,21 @@ import { TeamMatch, type RoundPhase, type RoundPlayer, type RoundResult, type Ro
 
 const FEED_KEEP = 12;
 
+/**
+ * Phase 36: in the host's regular updates the parts that seldom change (config, kill feed, round history and
+ * records, economy) are left out while they are the same as in its last update to everyone (see slimMatchState);
+ * a member keeps what it has for a part that is absent. A member joining gets them all.
+ */
 export interface MatchState {
   kind: 'dm';
-  config: MatchConfig;
+  config?: MatchConfig;
   /**
    * `gen`: the seat's controller generation (who the personal record belongs to; see ScoreLine).
    * `wk`: its confirmed kills per weapon (results / rewards). Both absent from an older host.
    * `hs`, `dmg`: its headshot kills and damage dealt, as the host credited them (absent from an older host).
    */
   scores: [id: string, name: string, kills: number, deaths: number, gen?: number, wk?: Record<string, number>, hs?: number, dmg?: number][];
-  feed: KillEvent[];
+  feed?: KillEvent[];
   timeLeft: number;
   elapsed: number;
   over: boolean;
@@ -29,11 +34,11 @@ export interface MatchState {
 
 export interface TeamMatchState {
   kind: 'team';
-  config: TeamMatchConfig;
+  config?: TeamMatchConfig;
   scores: [id: string, name: string, team: Team, kills: number, deaths: number, gen?: number, wk?: Record<string, number>, hs?: number, dmg?: number][];
-  feed: KillEvent[];
-  history: RoundResult[];
-  /** 라운드 기록 for each entry of `history` (absent from an older host). */
+  feed?: KillEvent[];
+  history?: RoundResult[];
+  /** 라운드 기록 for each entry of `history`. */
   rounds?: RoundStats[];
   roundWins: Record<Team, number>;
   round: number;
@@ -45,7 +50,25 @@ export interface TeamMatchState {
   planted: boolean;
   swappedAtRound: number;
   forfeitedBy: Team | null;
-  economy: EconomyState | null;
+  economy?: EconomyState | null;
+}
+
+/** The parts of a match update that are left out while unchanged (Phase 36). */
+const SLIM_PARTS = ['config', 'feed', 'history', 'rounds', 'economy'] as const;
+
+/**
+ * Host side (Phase 36): `s` without the parts that are the same as when they were last sent (`last` holds their
+ * JSON, updated here). `full`: everything (and `last` refreshed).
+ */
+export function slimMatchState<S extends MatchState | TeamMatchState>(s: S, last: Map<string, string>, full: boolean): S {
+  const out = { ...s } as Record<string, unknown>;
+  for (const k of SLIM_PARTS) {
+    if (!(k in out)) continue;
+    const json = JSON.stringify(out[k]);
+    if (!full && last.get(k) === json) delete out[k];
+    last.set(k, json);
+  }
+  return out as S;
 }
 
 export interface BombStateMsg {
@@ -120,12 +143,15 @@ export function bombState(b: BombObjective, rename: (id: string) => string): Bom
  * Client side: `m` updated to `s` (or a new Match when there is none or the
  * line-up changed). `rename` maps wire ids to this game's ('local' = me).
  */
-export function applyMatch(prev: Match | null, s: MatchState, rename: (id: string) => string): Match {
+export function applyMatch(prev: Match | null, s: MatchState, rename: (id: string) => string): Match | null {
   const ids = s.scores.map((x) => rename(x[0]));
+  const config = s.config ?? prev?.config;
+  // (No match yet and no config: an update before the full state, which always comes first; nothing to show.)
+  if (!config) return prev;
   const m =
     prev && prev.scores.size === ids.length && ids.every((id) => prev.scores.has(id))
       ? prev
-      : new Match(s.config, s.scores.map(([id, name]) => ({ id: rename(id), name, isPlayer: rename(id) === 'local' })));
+      : new Match(config, s.scores.map(([id, name]) => ({ id: rename(id), name, isPlayer: rename(id) === 'local' })));
   for (const [id, name, kills, deaths, gen, wk, hs, dmg] of s.scores) {
     const line = m.scores.get(rename(id))!;
     line.name = name;
@@ -137,7 +163,9 @@ export function applyMatch(prev: Match | null, s: MatchState, rename: (id: strin
     line.damage = count(dmg, MAX_DAMAGE);
   }
   m.legacyStats = s.scores.some((x) => x[5] === undefined);
-  replace(m.feed, s.feed.map((k) => ({ ...k, killer: rename(k.killer), victim: rename(k.victim) })));
+  // A part left out is unchanged; a new Match (line-up changed) always comes with the full state.
+  if (s.feed) replace(m.feed, s.feed.map((k) => ({ ...k, killer: rename(k.killer), victim: rename(k.victim) })));
+  else if (m !== prev && prev) replace(m.feed, prev.feed);
   m.timeLeft = s.timeLeft;
   m.elapsed = s.elapsed;
   m.over = s.over;
@@ -145,18 +173,20 @@ export function applyMatch(prev: Match | null, s: MatchState, rename: (id: strin
   return m;
 }
 
-export function applyTeamMatch(prev: TeamMatch | null, s: TeamMatchState, rename: (id: string) => string): TeamMatch {
+export function applyTeamMatch(prev: TeamMatch | null, s: TeamMatchState, rename: (id: string) => string): TeamMatch | null {
+  const config = s.config ?? prev?.config;
+  if (!config) return prev;
   const keep =
     !!prev &&
-    prev.config.objective === s.config.objective &&
-    prev.config.roundsToWin === s.config.roundsToWin &&
-    !!prev.economy === !!s.config.economy &&
+    prev.config.objective === config.objective &&
+    prev.config.roundsToWin === config.roundsToWin &&
+    !!prev.economy === !!config.economy &&
     prev.scores.size === s.scores.length &&
     s.scores.every(([id, , team]) => prev.scores.get(rename(id))?.team === team);
   const m = keep
     ? prev!
     : new TeamMatch(
-        s.config,
+        config,
         s.scores.map(([id, name, team]) => ({ id: rename(id), name, team, isPlayer: rename(id) === 'local' })),
       );
   for (const [id, name, , kills, deaths, gen, wk, hs, dmg] of s.scores) {
@@ -170,10 +200,14 @@ export function applyTeamMatch(prev: TeamMatch | null, s: TeamMatchState, rename
     line.damage = count(dmg, MAX_DAMAGE);
   }
   m.legacyStats = s.scores.some((x) => x[6] === undefined);
-  replace(m.feed, s.feed.map((k) => ({ ...k, killer: rename(k.killer), victim: rename(k.victim) })));
-  replace(m.history, s.history);
-  // The host's round records, as they are (the whole list each time: a repeat changes nothing; none from an older host).
-  replace(m.roundStats, Array.isArray(s.rounds) ? s.rounds.map((r) => roundRecord(r, rename)) : []);
+  // A part left out is unchanged since the host last sent it (kept here; carried over to a new TeamMatch).
+  if (s.feed) replace(m.feed, s.feed.map((k) => ({ ...k, killer: rename(k.killer), victim: rename(k.victim) })));
+  else if (m !== prev && prev) replace(m.feed, prev.feed);
+  if (s.history) replace(m.history, s.history);
+  else if (m !== prev && prev) replace(m.history, prev.history);
+  // The host's round records, as they are (the whole list each time it changes: a repeat changes nothing).
+  if (Array.isArray(s.rounds)) replace(m.roundStats, s.rounds.map((r) => roundRecord(r, rename)));
+  else if (m !== prev && prev) replace(m.roundStats, prev.roundStats);
   m.roundWins.blue = s.roundWins.blue;
   m.roundWins.red = s.roundWins.red;
   m.round = s.round;

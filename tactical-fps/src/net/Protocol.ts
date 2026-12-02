@@ -4,7 +4,8 @@
 // authority), and every other peer sends its moves and shots to the host.
 
 /** Bumped when the messages change: peers on another version cannot share a room. */
-export const MP_PROTOCOL = 1;
+// 2 (Phase 36): match updates leave out the parts that did not change (an older client would lose them).
+export const MP_PROTOCOL = 2;
 export const MP_PATH = '/mp';
 export const MP_SERVICE = 'grid-mp';
 
